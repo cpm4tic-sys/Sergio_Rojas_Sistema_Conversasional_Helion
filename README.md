@@ -3,10 +3,14 @@
 Asistente de voz web: hablas por el micro, un LLM responde y lo escuchas con una voz de
 ElevenLabs. Pipeline **por turnos**: voz→texto (navegador) → LLM → texto→voz (ElevenLabs).
 
+El asistente tiene **acceso a internet**: el LLM puede llamar a una herramienta de
+búsqueda web (Tavily) cuando necesita datos actuales, vía _function calling_.
+
 ```
 Navegador                         Servidor (Express)              APIs externas
 ─────────                         ──────────────────              ─────────────
 🎤 Web Speech API (texto) ──POST /chat──► llm.js ───────────────► OpenAI / Grok
+                                             ├── tools/search.js ─► Tavily (web)
                                              └── tts.js ─────────► ElevenLabs
 🔊 reproduce audio  ◄────────── { text, audio(mp3 base64) }
 ```
@@ -17,8 +21,10 @@ Navegador                         Servidor (Express)              APIs externas
 voz_helion/
 ├── server/
 │   ├── index.js     # Express: sirve el front y expone POST /chat
-│   ├── llm.js       # Llamada al LLM (aislada → OpenAI hoy, Grok mañana)
-│   └── tts.js       # Llamada a ElevenLabs (voice_id fijo)
+│   ├── llm.js       # LLM aislado + bucle de function calling (OpenAI hoy, Grok mañana)
+│   ├── tts.js       # Llamada a ElevenLabs (voice_id fijo)
+│   └── tools/
+│       └── search.js # Herramienta de búsqueda web (Tavily) → acceso a internet
 ├── public/
 │   ├── index.html   # UI: botón de micro + estado + registro
 │   └── app.js       # Web Speech API + fetch a /chat + reproducir audio
@@ -41,6 +47,7 @@ Abre `http://localhost:3000` en **Chrome o Edge** (la Web Speech API no va fina 
 ### Variables de entorno (`.env`)
 - `OPENAI_API_KEY` — key del LLM. Para Grok: usa la de xAI y descomenta `LLM_BASE_URL`/`LLM_MODEL`.
 - `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` — key y voz a reutilizar.
+- `TAVILY_API_KEY` — búsqueda web (acceso a internet). Gratis en tavily.com.
 
 > ⚠️ **`.env` no se sube nunca** (está en `.gitignore`). Cada persona tiene el suyo local.
 
