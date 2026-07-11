@@ -209,6 +209,45 @@
     font-style: italic;
   }
 
+  #text-form{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 360px;
+    margin-top: 4px;
+    padding: 4px 4px 4px 16px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  #text-form:focus-within{ border-color: var(--accent); }
+  #text-input{
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-body);
+    font-size: 15px;
+    padding: 10px 0;
+    outline: none;
+  }
+  #text-input::placeholder{ color: var(--text-muted); }
+  #text-form button{
+    flex-shrink: 0;
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    border: none;
+    background: var(--surface-2);
+    color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #text-form button svg{ width: 17px; height: 17px; }
+  #text-form button:active{ transform: scale(.92); }
+
   /* ---------------------------------------------------------
      Registro de conversación
      --------------------------------------------------------- */
@@ -299,6 +338,21 @@
 
     <p id="status-label" aria-live="polite">Toca para hablar</p>
     <p id="partial"></p>
+
+    <form id="text-form" autocomplete="off">
+      <input
+        id="text-input"
+        type="text"
+        placeholder="O escribe aquí…"
+        maxlength="500"
+        aria-label="Escribir un mensaje para Helion"
+      />
+      <button type="submit" aria-label="Enviar mensaje">
+        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+          <path d="M3 11.5 20 4l-7.5 17-2.3-6.7L3 11.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </form>
   </main>
 
   <section id="transcript-section">

@@ -39,6 +39,8 @@
   const transcriptList = document.getElementById('transcript');
   const banner = document.getElementById('banner');
   const audioPlayer = document.getElementById('audio-player');
+  const textForm = document.getElementById('text-form');
+  const textInput = document.getElementById('text-input');
 
   // ---------------------------------------------------------------------
   // Estado de la conversación
@@ -217,8 +219,15 @@
         setStatus(STATUS.IDLE);
       }
     } catch (err) {
-      addBubble('system', 'No se pudo contactar con Helion. Revisa el servidor.');
-      showBanner(err.message || 'Error de red al hablar con el servidor.');
+      // TypeError = fetch ni siquiera pudo conectar (servidor apagado, CORS, sin red).
+      // Cualquier otro error viene de una respuesta que sí llegó pero no era válida.
+      const serverUnreachable = err instanceof TypeError;
+      const message = serverUnreachable
+        ? 'No hay servidor escuchando en /chat todavía. Arranca "server/" (o el mock de pruebas) y vuelve a intentarlo.'
+        : (err.message || 'Error al hablar con el servidor.');
+
+      addBubble('system', message);
+      showBanner(message);
       setStatus(STATUS.ERROR);
     }
   }
@@ -272,6 +281,21 @@
       default:
         break;
     }
+  });
+
+  // ---------------------------------------------------------------------
+  // Entrada por texto (alternativa a la voz: pruebas, o navegadores sin STT)
+  // ---------------------------------------------------------------------
+  textForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = textInput.value.trim();
+    if (!text || currentStatus === STATUS.THINKING) return;
+
+    // Si estaba escuchando por voz, la escritura manual tiene prioridad.
+    if (recognitionActive) stopListening();
+
+    textInput.value = '';
+    sendUserMessage(text);
   });
 
   // ---------------------------------------------------------------------
