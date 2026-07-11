@@ -6,6 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { askLLM } from './llm.js';
 import { synthesize } from './tts.js';
+import { getSession, appendTurn } from './sessions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -35,8 +36,10 @@ app.get('/health', (_req, res) => {
 });
 
 // POST /chat
-//   body: { messages: [{ role: 'user'|'assistant', content: string }, ...] }
-//   res:  { text: string, audio: string (mp3 en base64) }
+//   body: { sessionId?: string, message: string }
+//   res:  { sessionId: string, text: string, audio: string (mp3 en base64) }
+// El historial lo mantiene el servidor por sesión (ver sessions.js), así el cliente
+// solo manda el mensaje nuevo. La primera vez se omite sessionId y el servidor lo crea.
 app.post('/chat', async (req, res) => {
   const missing = missingCore();
   if (missing.length > 0) {
@@ -46,15 +49,23 @@ app.post('/chat', async (req, res) => {
   }
 
   try {
-    const { messages } = req.body;
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ error: 'Falta "messages" (array no vacío).' });
+    const { sessionId, message } = req.body;
+    if (typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ error: 'Falta "message" (texto no vacío).' });
     }
+
+    const session = getSession(sessionId);
+    const userMsg = { role: 'user', content: message };
+    // Historial guardado + el mensaje nuevo (sin persistirlo aún, por si falla la llamada).
+    const messages = [...session.messages, userMsg];
 
     const text = await askLLM(messages);        // texto → respuesta
     const audio = await synthesize(text);       // respuesta → audio con tu voz
 
-    res.json({ text, audio: audio.toString('base64') });
+    // Solo persistimos el turno si LLM y TTS fueron bien.
+    appendTurn(session.id, userMsg, { role: 'assistant', content: text });
+
+    res.json({ sessionId: session.id, text, audio: audio.toString('base64') });
   } catch (err) {
     console.error('[/chat]', err);
     res.status(500).json({ error: err.message });

@@ -23,6 +23,7 @@ voz_helion/
 │   ├── index.js     # Express: sirve el front y expone POST /chat
 │   ├── llm.js       # LLM aislado + bucle de function calling (OpenAI hoy, Grok mañana)
 │   ├── tts.js       # Llamada a ElevenLabs (voice_id fijo)
+│   ├── sessions.js  # Historial en memoria por sesión (ventana + caducidad)
 │   └── tools/
 │       └── search.js # Herramienta de búsqueda web (Tavily) → acceso a internet
 ├── public/
@@ -72,7 +73,10 @@ Reparto por módulos (cada uno es independiente, con una interfaz clara entre el
 **Contrato entre módulos** (para trabajar en paralelo sin pisarse):
 - `askLLM(messages)` → devuelve `string` (texto de la respuesta).
 - `synthesize(text)` → devuelve `Buffer` (mp3).
-- `POST /chat` recibe `{ messages }` y devuelve `{ text, audio }` (mp3 en base64).
+- `POST /chat` recibe `{ sessionId?, message }` y devuelve `{ sessionId, text, audio }`.
+  El **historial lo mantiene el servidor** por sesión: el cliente solo manda el mensaje
+  nuevo y reenvía el `sessionId` que recibe (la primera vez se omite y el servidor lo crea).
+  Se guardan los últimos 20 mensajes por sesión y caducan tras 30 min de inactividad.
 
 ### Flujo Git
 1. **No se hace push directo a `main`.** Rama por tarea: `feat/<area>-<cosa>` o `fix/...`.

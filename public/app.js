@@ -10,8 +10,9 @@ const logEl = document.getElementById('log');
 // se separan front y back, basta poner aquí la URL del backend.
 const API_BASE = '';
 
-// Historial de la conversación que se envía al servidor para dar contexto al LLM.
-const history = [];
+// El historial lo mantiene el servidor por sesión. El cliente solo guarda el id
+// de sesión que devuelve el backend y lo reenvía en cada turno.
+let sessionId = null;
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -64,31 +65,29 @@ micBtn.addEventListener('click', () => {
 });
 
 async function sendToAssistant(text) {
-  history.push({ role: 'user', content: text });
   setStatus('Pensando…');
   micBtn.disabled = true;
   try {
     const res = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: history }),
+      body: JSON.stringify({ sessionId, message: text }),
     });
     if (!res.ok) {
       const { error } = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(error);
     }
 
-    const { text: reply, audio } = await res.json();
-    history.push({ role: 'assistant', content: reply });
+    const { sessionId: id, text: reply, audio } = await res.json();
+    sessionId = id; // el servidor lo crea en el primer turno; lo reusamos después.
     addLine('Helión', reply);
 
     setStatus('Hablando…');
     await playAudio(audio);
     setStatus('Pulsa el botón para hablar');
   } catch (err) {
-    // El turno no obtuvo respuesta: lo quitamos del historial para no mandar
-    // dos mensajes de usuario seguidos en el siguiente intento (corrompe el contexto).
-    history.pop();
+    // El servidor solo guarda el turno si va bien, así que en error no hay nada
+    // que deshacer en el cliente: basta con avisar.
     setStatus('Error: ' + err.message);
   } finally {
     micBtn.disabled = false;
