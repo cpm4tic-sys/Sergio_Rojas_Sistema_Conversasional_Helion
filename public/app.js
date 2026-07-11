@@ -6,6 +6,10 @@ const micBtn = document.getElementById('mic');
 const statusEl = document.getElementById('status');
 const logEl = document.getElementById('log');
 
+// Base del backend. Vacío = mismo origen (Express sirve el front). Si algún día
+// se separan front y back, basta poner aquí la URL del backend.
+const API_BASE = '';
+
 // Historial de la conversación que se envía al servidor para dar contexto al LLM.
 const history = [];
 
@@ -14,6 +18,26 @@ const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecogni
 if (!SpeechRecognition) {
   setStatus('Tu navegador no soporta reconocimiento de voz. Usa Chrome o Edge.');
   micBtn.disabled = true;
+} else {
+  // Al cargar, comprobamos que el backend esté listo (útil mientras faltan claves).
+  checkBackend();
+}
+
+// Consulta GET /health y refleja el estado del backend en la UI.
+async function checkBackend() {
+  try {
+    const res = await fetch(`${API_BASE}/health`);
+    const health = await res.json();
+    if (health.status === 'listo') {
+      setStatus('Pulsa el botón para hablar');
+    } else {
+      setStatus(`Backend sin configurar (faltan: ${health.missing.join(', ')})`);
+      micBtn.disabled = true;
+    }
+  } catch {
+    setStatus('No se puede conectar con el backend.');
+    micBtn.disabled = true;
+  }
 }
 
 const recognition = SpeechRecognition ? new SpeechRecognition() : null;
@@ -44,7 +68,7 @@ async function sendToAssistant(text) {
   setStatus('Pensando…');
   micBtn.disabled = true;
   try {
-    const res = await fetch('/chat', {
+    const res = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: history }),
@@ -62,6 +86,9 @@ async function sendToAssistant(text) {
     await playAudio(audio);
     setStatus('Pulsa el botón para hablar');
   } catch (err) {
+    // El turno no obtuvo respuesta: lo quitamos del historial para no mandar
+    // dos mensajes de usuario seguidos en el siguiente intento (corrompe el contexto).
+    history.pop();
     setStatus('Error: ' + err.message);
   } finally {
     micBtn.disabled = false;
