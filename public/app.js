@@ -1,92 +1,282 @@
-// Frontend: captura voz con la Web Speech API (gratis, en el navegador),
-// la manda a /chat, y reproduce el audio que devuelve el servidor.
-// Nota: la Web Speech API funciona bien en Chrome/Edge; en Firefox/Safari puede fallar.
+/**
+ * Helion · frontend (public/app.js)
+ * -----------------------------------------------------------------------
+ * Responsabilidad de este archivo: TODO lo que pasa en el navegador.
+ *   1) Capturar voz con la Web Speech API (STT nativo del navegador).
+ *   2) Mandar el historial de mensajes al servidor con POST /chat.
+ *   3) Reproducir el audio (TTS) que devuelve el servidor.
+ *
+ * Contrato con el backend (lo implementa el compañero de "server/"):
+ *   POST /chat
+ *     body     -> { messages: [{ role: 'user'|'assistant', content: string }, ...] }
+ *     response -> { text: string, audio: string }  // audio = mp3 en base64
+ *
+ * Este archivo NO sabe nada de OpenAI/Grok/ElevenLabs/Tavily ni de API keys:
+ * eso vive en server/. Aquí solo se habla el idioma { messages } / { text, audio }.
+ * Mientras esa forma no cambie, el backend puede reescribirse entero sin
+ * tocar una sola línea de este archivo.
+ * -----------------------------------------------------------------------
+ */
 
-const micBtn = document.getElementById('mic');
-const statusEl = document.getElementById('status');
-const logEl = document.getElementById('log');
+(() => {
+  'use strict';
 
-// Historial de la conversación que se envía al servidor para dar contexto al LLM.
-const history = [];
+  // ---------------------------------------------------------------------
+  // Configuración
+  // ---------------------------------------------------------------------
+  // Ruta relativa al propio origen: funciona igual en localhost:3000,
+  // en un dominio propio, o detrás de un proxy/túnel, sin tocar nada.
+  const CHAT_ENDPOINT = new URL('/chat', window.location.origin).toString();
+  const RECOGNITION_LANG = 'es-ES';
 
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // ---------------------------------------------------------------------
+  // Referencias al DOM
+  // ---------------------------------------------------------------------
+  const orbWrap = document.getElementById('orb-wrap');
+  const orb = document.getElementById('orb');
+  const statusLabel = document.getElementById('status-label');
+  const partialLabel = document.getElementById('partial');
+  const transcriptList = document.getElementById('transcript');
+  const banner = document.getElementById('banner');
+  const audioPlayer = document.getElementById('audio-player');
 
-if (!SpeechRecognition) {
-  setStatus('Tu navegador no soporta reconocimiento de voz. Usa Chrome o Edge.');
-  micBtn.disabled = true;
-}
+  // ---------------------------------------------------------------------
+  // Estado de la conversación
+  // ---------------------------------------------------------------------
+  // Historial que se envía en cada petición. Solo user/assistant:
+  // el "system prompt" / personalidad de Helion vive en el servidor (llm.js).
+  const messages = [];
 
-const recognition = SpeechRecognition ? new SpeechRecognition() : null;
-
-if (recognition) {
-  recognition.lang = 'es-ES';
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
-
-  recognition.onresult = (e) => {
-    const text = e.results[0][0].transcript;
-    addLine('Tú', text);
-    sendToAssistant(text);
+  const STATUS = {
+    IDLE: 'idle',
+    LISTENING: 'listening',
+    THINKING: 'thinking',
+    SPEAKING: 'speaking',
+    ERROR: 'error',
   };
-  recognition.onerror = (e) => setStatus('Error de micro: ' + e.error);
-  recognition.onend = () => micBtn.classList.remove('listening');
-}
 
-micBtn.addEventListener('click', () => {
-  if (!recognition) return;
-  setStatus('Escuchando…');
-  micBtn.classList.add('listening');
-  recognition.start();
-});
+  const STATUS_LABELS = {
+    [STATUS.IDLE]: 'Toca para hablar',
+    [STATUS.LISTENING]: 'Escuchando…',
+    [STATUS.THINKING]: 'Pensando…',
+    [STATUS.SPEAKING]: 'Hablando…',
+    [STATUS.ERROR]: 'Algo ha ido mal · toca para reintentar',
+  };
 
-async function sendToAssistant(text) {
-  history.push({ role: 'user', content: text });
-  setStatus('Pensando…');
-  micBtn.disabled = true;
-  try {
-    const res = await fetch('/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: history }),
-    });
-    if (!res.ok) {
-      const { error } = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(error);
+  let currentStatus = STATUS.IDLE;
+
+  function setStatus(next) {
+    currentStatus = next;
+    orbWrap.classList.remove(STATUS.LISTENING, STATUS.THINKING, STATUS.SPEAKING, STATUS.ERROR);
+    if (next !== STATUS.IDLE) orbWrap.classList.add(next);
+    orb.setAttribute('aria-pressed', String(next === STATUS.LISTENING));
+    statusLabel.textContent = STATUS_LABELS[next] || '';
+    if (next !== STATUS.LISTENING) partialLabel.textContent = '';
+  }
+
+  function showBanner(msg) {
+    banner.textContent = msg;
+    banner.classList.add('visible');
+  }
+
+  function hideBanner() {
+    banner.classList.remove('visible');
+    banner.textContent = '';
+  }
+
+  // ---------------------------------------------------------------------
+  // Registro (transcript) en pantalla
+  // ---------------------------------------------------------------------
+  function addBubble(role, text) {
+    const li = document.createElement('li');
+    li.className = role; // 'user' | 'assistant' | 'system'
+    li.textContent = text;
+    transcriptList.appendChild(li);
+    transcriptList.scrollTop = transcriptList.scrollHeight;
+    return li;
+  }
+
+  // ---------------------------------------------------------------------
+  // Reconocimiento de voz (STT)
+  // ---------------------------------------------------------------------
+  const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  let recognitionActive = false;
+
+  function initRecognition() {
+    if (!SpeechRecognitionImpl) {
+      showBanner(
+        'Este navegador no soporta reconocimiento de voz (Web Speech API). ' +
+        'Usa Chrome o Edge en escritorio, o Chrome en Android.'
+      );
+      orb.disabled = true;
+      setStatus(STATUS.ERROR);
+      return;
     }
 
-    const { text: reply, audio } = await res.json();
-    history.push({ role: 'assistant', content: reply });
-    addLine('Helión', reply);
+    recognition = new SpeechRecognitionImpl();
+    recognition.lang = RECOGNITION_LANG;
+    recognition.continuous = false;
+    recognition.interimResults = true;
 
-    setStatus('Hablando…');
-    await playAudio(audio);
-    setStatus('Pulsa el botón para hablar');
-  } catch (err) {
-    setStatus('Error: ' + err.message);
-  } finally {
-    micBtn.disabled = false;
+    recognition.onresult = handleSpeechResult;
+    recognition.onerror = handleSpeechError;
+    recognition.onend = () => {
+      recognitionActive = false;
+      if (currentStatus === STATUS.LISTENING) setStatus(STATUS.IDLE);
+    };
   }
-}
 
-function playAudio(base64Mp3) {
-  return new Promise((resolve) => {
-    const audio = new Audio('data:audio/mpeg;base64,' + base64Mp3);
-    audio.onended = resolve;
-    audio.onerror = resolve;
-    audio.play();
+  function handleSpeechResult(event) {
+    let interim = '';
+    let final = '';
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i];
+      if (result.isFinal) {
+        final += result[0].transcript;
+      } else {
+        interim += result[0].transcript;
+      }
+    }
+
+    if (interim) partialLabel.textContent = interim;
+
+    if (final.trim()) {
+      partialLabel.textContent = '';
+      recognition.stop();
+      sendUserMessage(final.trim());
+    }
+  }
+
+  function handleSpeechError(event) {
+    recognitionActive = false;
+    // 'no-speech' / 'aborted' son ruido normal (el usuario cortó o no dijo nada).
+    if (event.error === 'no-speech' || event.error === 'aborted') {
+      setStatus(STATUS.IDLE);
+      return;
+    }
+    if (event.error === 'not-allowed' || event.error === 'permission-denied') {
+      showBanner('Necesito permiso para usar el micrófono. Revisa los permisos del sitio.');
+    } else {
+      showBanner('No se pudo escuchar el micrófono (' + event.error + ').');
+    }
+    setStatus(STATUS.ERROR);
+  }
+
+  function startListening() {
+    if (!recognition || recognitionActive) return;
+    hideBanner();
+    try {
+      recognition.start();
+      recognitionActive = true;
+      setStatus(STATUS.LISTENING);
+    } catch (err) {
+      showBanner('No se pudo iniciar el micrófono. Inténtalo de nuevo.');
+      setStatus(STATUS.ERROR);
+    }
+  }
+
+  function stopListening() {
+    if (recognition && recognitionActive) recognition.stop();
+  }
+
+  // ---------------------------------------------------------------------
+  // Conversación con el servidor
+  // ---------------------------------------------------------------------
+  async function sendUserMessage(text) {
+    addBubble('user', text);
+    messages.push({ role: 'user', content: text });
+    setStatus(STATUS.THINKING);
+
+    try {
+      const response = await fetch(CHAT_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`El servidor respondió ${response.status}`);
+      }
+
+      const data = await response.json();
+      // Se espera exactamente: { text: string, audio: string(base64 mp3) }
+      const replyText = data && typeof data.text === 'string' ? data.text : null;
+      const replyAudio = data && typeof data.audio === 'string' ? data.audio : null;
+
+      if (!replyText) throw new Error('Respuesta del servidor sin "text".');
+
+      messages.push({ role: 'assistant', content: replyText });
+      addBubble('assistant', replyText);
+
+      if (replyAudio) {
+        playAudio(replyAudio);
+      } else {
+        // El backend puede no devolver audio (p.ej. si TTS falla) sin romper el flujo.
+        setStatus(STATUS.IDLE);
+      }
+    } catch (err) {
+      addBubble('system', 'No se pudo contactar con Helion. Revisa el servidor.');
+      showBanner(err.message || 'Error de red al hablar con el servidor.');
+      setStatus(STATUS.ERROR);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Reproducción de audio (TTS)
+  // ---------------------------------------------------------------------
+  function playAudio(base64Mp3) {
+    audioPlayer.src = `data:audio/mpeg;base64,${base64Mp3}`;
+    setStatus(STATUS.SPEAKING);
+
+    audioPlayer.play().catch(() => {
+      // Reproducción bloqueada por el navegador (autoplay policy). No es un
+      // fallo real: el usuario ya interactuó (pulsó el orbe), así que en la
+      // práctica esto casi nunca salta, pero lo cubrimos igualmente.
+      showBanner('Toca el orbe para escuchar la respuesta.');
+      setStatus(STATUS.IDLE);
+    });
+  }
+
+  audioPlayer.addEventListener('ended', () => {
+    if (currentStatus === STATUS.SPEAKING) setStatus(STATUS.IDLE);
   });
-}
 
-function setStatus(msg) {
-  statusEl.textContent = msg;
-}
+  function stopSpeaking() {
+    audioPlayer.pause();
+    audioPlayer.currentTime = 0;
+  }
 
-function addLine(who, text) {
-  const p = document.createElement('p');
-  const strong = document.createElement('strong');
-  strong.textContent = who + ': ';
-  p.appendChild(strong);
-  p.appendChild(document.createTextNode(text));
-  logEl.appendChild(p);
-  logEl.scrollTop = logEl.scrollHeight;
-}
+  // ---------------------------------------------------------------------
+  // Interacción principal: un único botón para todo
+  // ---------------------------------------------------------------------
+  orb.addEventListener('click', () => {
+    switch (currentStatus) {
+      case STATUS.IDLE:
+      case STATUS.ERROR:
+        hideBanner();
+        startListening();
+        break;
+      case STATUS.LISTENING:
+        stopListening();
+        break;
+      case STATUS.SPEAKING:
+        // Tocar mientras habla interrumpe la respuesta, como cortar a alguien.
+        stopSpeaking();
+        setStatus(STATUS.IDLE);
+        break;
+      case STATUS.THINKING:
+        // Ya hay una petición en curso; no hacemos nada hasta que resuelva.
+        break;
+      default:
+        break;
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Arranque
+  // ---------------------------------------------------------------------
+  initRecognition();
+  setStatus(STATUS.IDLE);
+})();
