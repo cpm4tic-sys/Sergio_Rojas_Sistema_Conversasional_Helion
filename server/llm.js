@@ -75,6 +75,10 @@ export async function askLLM(messages) {
 
 /** Una llamada al endpoint de chat completions. */
 async function callLLM(messages, toolChoice = 'auto') {
+  // Solo ofrecemos la búsqueda web si hay clave de Tavily. Si no, el asistente
+  // sigue funcionando como chat normal (sin internet) en vez de fallar.
+  const useTools = !!process.env.TAVILY_API_KEY;
+
   const res = await fetch(`${BASE_URL}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -85,8 +89,7 @@ async function callLLM(messages, toolChoice = 'auto') {
       model: MODEL,
       max_tokens: 300,
       messages,
-      tools: TOOLS,
-      tool_choice: toolChoice,
+      ...(useTools ? { tools: TOOLS, tool_choice: toolChoice } : {}),
     }),
   });
 

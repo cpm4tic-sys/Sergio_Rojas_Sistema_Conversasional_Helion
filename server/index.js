@@ -9,14 +9,42 @@ import { synthesize } from './tts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// Claves imprescindibles para responder a /chat (el LLM y la voz se usan en cada turno).
+// TAVILY_API_KEY es opcional: sin ella el asistente funciona, pero sin acceso a internet.
+const CORE_KEYS = ['OPENAI_API_KEY', 'ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID'];
+
+const missingCore = () => CORE_KEYS.filter((k) => !process.env[k]);
+
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// GET /health — estado de configuración. Útil para saber, sin arrancar el flujo,
+// qué claves están puestas y si el backend está listo para conversar.
+app.get('/health', (_req, res) => {
+  const missing = missingCore();
+  res.json({
+    status: missing.length === 0 ? 'listo' : 'faltan_claves',
+    config: {
+      llm: !!process.env.OPENAI_API_KEY,
+      elevenlabs: !!(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID),
+      internet: !!process.env.TAVILY_API_KEY, // opcional
+    },
+    missing,
+  });
+});
 
 // POST /chat
 //   body: { messages: [{ role: 'user'|'assistant', content: string }, ...] }
 //   res:  { text: string, audio: string (mp3 en base64) }
 app.post('/chat', async (req, res) => {
+  const missing = missingCore();
+  if (missing.length > 0) {
+    return res.status(503).json({
+      error: `Backend sin configurar. Faltan en .env: ${missing.join(', ')}`,
+    });
+  }
+
   try {
     const { messages } = req.body;
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -36,4 +64,14 @@ app.post('/chat', async (req, res) => {
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Helión escuchando en http://localhost:${PORT}`);
+
+  const missing = missingCore();
+  if (missing.length === 0) {
+    console.log('✅ Configuración completa: listo para conversar.');
+  } else {
+    console.warn(`⚠️  Faltan claves en .env: ${missing.join(', ')} — /chat responderá 503 hasta rellenarlas.`);
+  }
+  if (!process.env.TAVILY_API_KEY) {
+    console.warn('ℹ️  Sin TAVILY_API_KEY: el asistente funcionará sin acceso a internet.');
+  }
 });

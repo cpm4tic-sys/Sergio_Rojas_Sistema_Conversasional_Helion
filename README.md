@@ -44,6 +44,11 @@ npm run dev               # arranca en http://localhost:3000
 
 Abre `http://localhost:3000` en **Chrome o Edge** (la Web Speech API no va fina en Firefox/Safari).
 
+El backend **arranca aunque falten claves** (para poder desarrollar sin ellas):
+- `GET /health` → estado de configuración (qué claves están puestas y si está listo).
+- `POST /chat` sin claves → responde `503` con un mensaje claro de qué falta.
+- Sin `TAVILY_API_KEY` funciona igual, pero **sin acceso a internet** (chat normal).
+
 ### Variables de entorno (`.env`)
 - `OPENAI_API_KEY` — key del LLM. Para Grok: usa la de xAI y descomenta `LLM_BASE_URL`/`LLM_MODEL`.
 - `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` — key y voz a reutilizar.
